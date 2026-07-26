@@ -356,11 +356,13 @@ void RenderWidget::resizeGL(int w, int h)
     return;
 
   this->makeCurrent();
-  this->glViewport(0, 0, w, h);
+  QSize const framebuffer = this->framebuffer_size();
+  this->glViewport(0, 0, framebuffer.width(), framebuffer.height());
   if (this->imgui_context)
   {
     ImGui::SetCurrentContext(this->imgui_context);
-    this->get_imgui_io().DisplaySize = ImVec2(float(w), float(h));
+    this->get_imgui_io().DisplaySize = ImVec2(float(framebuffer.width()),
+                                               float(framebuffer.height()));
   }
   this->need_update = true;
   this->doneCurrent();
@@ -394,7 +396,9 @@ void RenderWidget::set_common_uniforms(QOpenGLShaderProgram &shader,
   shader.setUniformValue("light_pos", toQVec(light.position));
 
   // Screen & depth
-  shader.setUniformValue("screen_size", toQVec(glm::vec2(width(), height())));
+  QSize const framebuffer = this->framebuffer_size();
+  shader.setUniformValue("screen_size",
+                         toQVec(glm::vec2(framebuffer.width(), framebuffer.height())));
   shader.setUniformValue("near_plane", camera.near_plane);
   shader.setUniformValue("far_plane", camera.far_plane);
 
@@ -752,7 +756,8 @@ void RenderWidget::set_water_geometry(const std::vector<float> &data,
 
 void RenderWidget::setup_gl_state()
 {
-  glViewport(0, 0, this->width(), this->height());
+  QSize const framebuffer = this->framebuffer_size();
+  glViewport(0, 0, framebuffer.width(), framebuffer.height());
   glClearColor(0.1f, 0.1f, 0.1f, 1.0f);
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
@@ -765,6 +770,11 @@ void RenderWidget::setup_gl_state()
 }
 
 QSize RenderWidget::sizeHint() const { return QSize(QTR_CONFIG->widget.size_hint); }
+
+QSize RenderWidget::framebuffer_size() const
+{
+  return this->size() * this->devicePixelRatioF();
+}
 
 void RenderWidget::unbind_textures() { this->sp_texture_manager->unbind(); }
 

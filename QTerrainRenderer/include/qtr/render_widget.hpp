@@ -183,6 +183,7 @@ protected:
 
 private:
   // --- Helpers
+  QSize framebuffer_size() const;
   void reset_camera_position();
 
   // --- General

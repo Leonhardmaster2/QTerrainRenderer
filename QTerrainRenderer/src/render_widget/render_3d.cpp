@@ -165,9 +165,9 @@ void RenderWidget::render_scene_render_3d()
 void RenderWidget::render_ui_render_3d()
 {
   {
-    const float dpr = this->devicePixelRatioF();
+    QSize const framebuffer = this->framebuffer_size();
     ImGuiIO& io = ImGui::GetIO();
-    io.DisplaySize = ImVec2(float(this->width()) * dpr, float(this->height()) * dpr);
+    io.DisplaySize = ImVec2(float(framebuffer.width()), float(framebuffer.height()));
   }
   
   ImGui::SetCurrentContext(this->imgui_context);
