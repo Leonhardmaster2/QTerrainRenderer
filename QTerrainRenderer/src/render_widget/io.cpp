@@ -42,8 +42,12 @@ void RenderWidget::mouseReleaseEvent(QMouseEvent *e)
 
 void RenderWidget::mouseMoveEvent(QMouseEvent *e)
 {
-  this->get_imgui_io().MousePos = ImVec2(float(e->position().x()),
-                                         float(e->position().y()));
+  // ImGui is rendered in framebuffer pixels (see render_ui_render_3d), while
+  // Qt mouse events are expressed in device-independent pixels.  Keep both
+  // coordinate systems aligned on Retina displays.
+  const float dpr = this->devicePixelRatioF();
+  this->get_imgui_io().MousePos = ImVec2(float(e->position().x()) * dpr,
+                                         float(e->position().y()) * dpr);
   this->need_update = true;
 }
 
