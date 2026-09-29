@@ -29,6 +29,12 @@ uniform float scale_h;
 uniform float hmap_h0;
 uniform float hmap_h;
 
+// --- Heightmap mesh: per-pixel normals from the full-resolution heightmap
+// texture, so a mesh capped below the heightmap resolution keeps its shading
+uniform bool hmap_pixel_normals;
+uniform vec3 hmap_extent;       // (lx, ly, lz): footprint and elevation scaling
+uniform vec3 hmap_normal_scale; // diagonal of the model's inverse transpose
+
 // --- Normal visualization
 uniform bool  normal_visualization;
 uniform float normal_map_scaling;
@@ -105,6 +111,7 @@ uniform sampler2D texture_normal;
 uniform sampler2D texture_shadow_map;
 uniform sampler2D texture_depth;
 uniform sampler2D texture_skybox;
+uniform sampler2D texture_ao;
 
 // === Utility Functions
 
@@ -112,6 +119,32 @@ float orginal_input_elevation(float y)
 {
   // from world OpenGL coordinate to orginial heightmap input coordinates
   return y / scale_h / hmap_h - hmap_h0;
+}
+
+// World normal of y = h0 + H(u, v) * ly over an lx x lz footprint, from
+// central differences on the heightmap texture
+vec3 hmap_normal(vec2 uv)
+{
+  vec2  texel = 1.0 / vec2(textureSize(texture_hmap, 0));
+  float dhdu = (texture(texture_hmap, uv + vec2(texel.x, 0.0)).r -
+                texture(texture_hmap, uv - vec2(texel.x, 0.0)).r) /
+               (2.0 * texel.x);
+  float dhdv = (texture(texture_hmap, uv + vec2(0.0, texel.y)).r -
+                texture(texture_hmap, uv - vec2(0.0, texel.y)).r) /
+               (2.0 * texel.y);
+
+  vec3 n = vec3(-hmap_extent.y * dhdu / hmap_extent.x,
+                1.0,
+                -hmap_extent.y * dhdv / hmap_extent.z);
+  return normalize(hmap_normal_scale * n);
+}
+
+// Skirt vertices copy the UV of their border vertex, so the vertical skirt
+// faces sit exactly on the UV border; they keep their geometric normal
+bool on_hmap_border(vec2 uv)
+{
+  const float eps = 1e-5;
+  return uv.x <= eps || uv.x >= 1.0 - eps || uv.y <= eps || uv.y >= 1.0 - eps;
 }
 
 float calculate_shadow(vec4 frag_pos_light_space,
@@ -181,64 +214,7 @@ float phase_rayleigh(float cos_theta)
   return 3.0 / (16.0 * 3.1415926535) * (1.0 + cos_theta * cos_theta);
 }
 
-// horizonn-based ambiant occlusion
-float gain(float x, float factor)
-{
-  return x < 0.5 ? 0.5f * pow(2.f * x, factor)
-                 : 1.f - 0.5f * pow(2.f * (1.f - x), factor);
-}
-
-float compute_hbao(vec2 uv, sampler2D hmap, int dir_count, int step_count, float radius)
-{
-  float h0 = texture(hmap, uv).r;
-  float occlusion = 0.0;
-
-  ivec2 res = textureSize(hmap, 0);
-  vec2  texel_size = 1.0 / res;
-
-  for (int d = 0; d < dir_count; d++)
-  {
-    float dir_angle = 6.28318530718 * float(d) / float(dir_count);
-    vec2  dir = vec2(cos(dir_angle), sin(dir_angle));
-
-    float horizon = -3.14159265 * 0.5; // −π/2
-    float scale = 2.f;
-
-    for (int s = 1; s <= step_count; s++)
-    {
-      // float t = float(s) / float(step_count);     // 0..1
-
-      // logarithmic search along the ray
-      float lf = float(s) / float(step_count);
-      float t = (exp2(lf) - 1.0) / (2.0 - 1.0); // log stepping in [0..1]
-
-      vec2 suv = clamp(uv + dir * t * radius, 0.0, 1.0);
-
-      float hs = texture(hmap, suv).r;
-
-      // work in a unit cube
-      float slope = scale * (hs - h0) / (t * radius); // rise/run
-      float angle = atan(slope);                      // angle in radians
-
-      horizon = max(horizon, angle);
-    }
-
-    // positive angles mean occlusion
-    occlusion += max(0.0, horizon);
-  }
-
-  // normalize AO to 0..1
-  // horizon is in [0 .. π/2], so divide by π/2
-  float ao = 1.0 - (occlusion / float(dir_count)) / (1.57079632679);
-  ao = clamp(ao, 0.0, 1.0);
-
-  ao = gain(ao, 3.f);
-
-  // ao = smoothstep(0.0, 1.0, ao);
-  ao = 1.f - ambiant_occlusion_strength + ao * ambiant_occlusion_strength;
-
-  return ao;
-}
+// horizon-based ambient occlusion: baked by ao_bake.frag into texture_ao
 
 // https://www.shadertoy.com/view/WdjSW3
 vec3 tonemap_ACES(vec3 x)
@@ -326,6 +302,9 @@ void main()
   vec3  color;
   float alpha = 1.0;
   vec3  normal = frag_normal;
+
+  if (hmap_pixel_normals && !on_hmap_border(frag_uv))
+    normal = hmap_normal(frag_uv);
 
   // define base color (may be overriden afterwards depending on the
   // shader parameters)
@@ -454,7 +433,9 @@ void main()
 
   if (add_ambiant_occlusion)
   {
-    float ao = compute_hbao(frag_uv, texture_hmap, 16, 8, ambiant_occlusion_radius);
+    // baked once per heightmap by ao_bake.frag, strength applied here
+    float ao = texture(texture_ao, frag_uv).r;
+    ao = 1.f - ambiant_occlusion_strength + ao * ambiant_occlusion_strength;
     result *= pow(ao, 0.5f);
   }
 

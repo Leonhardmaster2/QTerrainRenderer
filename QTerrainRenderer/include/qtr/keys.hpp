@@ -13,6 +13,7 @@ inline constexpr const char *normal = "normal";
 inline constexpr const char *shadow_map = "shadow_map";
 inline constexpr const char *depth = "depth";
 inline constexpr const char *skybox = "skybox";
+inline constexpr const char *ao = "ao"; // baked ambient occlusion of the heightmap
 } // namespace tex
 
 namespace mesh

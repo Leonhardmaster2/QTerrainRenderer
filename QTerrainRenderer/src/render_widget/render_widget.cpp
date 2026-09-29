@@ -27,6 +27,47 @@
 namespace qtr
 {
 
+namespace
+{
+
+// Bilinear resampling with corner alignment: the first and last samples land
+// on the input edges, so the resampled mesh keeps the same footprint and UVs.
+std::vector<float> resample_heightmap(const std::vector<float> &data,
+                                      int                       width,
+                                      int                       height,
+                                      int                       new_width,
+                                      int                       new_height)
+{
+  std::vector<float> out(static_cast<size_t>(new_width) * new_height);
+
+  const float sx = float(width - 1) / float(std::max(new_width - 1, 1));
+  const float sy = float(height - 1) / float(std::max(new_height - 1, 1));
+
+  for (int j = 0; j < new_height; ++j)
+  {
+    const float y = j * sy;
+    const int   j0 = std::min(static_cast<int>(y), height - 1);
+    const int   j1 = std::min(j0 + 1, height - 1);
+    const float fy = y - j0;
+
+    for (int i = 0; i < new_width; ++i)
+    {
+      const float x = i * sx;
+      const int   i0 = std::min(static_cast<int>(x), width - 1);
+      const int   i1 = std::min(i0 + 1, width - 1);
+      const float fx = x - i0;
+
+      const float a = data[j0 * width + i0] * (1.f - fx) + data[j0 * width + i1] * fx;
+      const float b = data[j1 * width + i0] * (1.f - fx) + data[j1 * width + i1] * fx;
+      out[static_cast<size_t>(j) * new_width + i] = a * (1.f - fy) + b * fy;
+    }
+  }
+
+  return out;
+}
+
+} // namespace
+
 RenderWidget::RenderWidget(const std::string &_title, QWidget *parent)
     : QOpenGLWidget(parent), title(_title)
 {
@@ -61,6 +102,11 @@ RenderWidget::RenderWidget(const std::string &_title, QWidget *parent)
   // Windows, so a 16 ms interval regularly lands on 31 ms and halves the rate
   this->frame_timer.setTimerType(Qt::PreciseTimer);
   this->frame_timer.start(16);
+
+  // diagnostics: QTR_MAX_MESH_RESOLUTION overrides the default mesh cap (0 =
+  // full resolution), e.g. to compare frame times with QTR_FRAME_STATS
+  if (const char *res = std::getenv("QTR_MAX_MESH_RESOLUTION"))
+    this->max_mesh_resolution = std::max(0, std::atoi(res));
 
   // init.
   this->timer.start(); // global timer
@@ -102,7 +148,8 @@ RenderWidget::RenderWidget(const std::string &_title, QWidget *parent)
                                               keys::tex::normal,
                                               keys::tex::shadow_map,
                                               keys::tex::depth,
-                                              keys::tex::skybox};
+                                              keys::tex::skybox,
+                                              keys::tex::ao};
   for (auto &s : tex_names)
     this->sp_texture_manager->add(s);
 
@@ -318,6 +365,11 @@ void RenderWidget::initializeGL()
                                                 void_grid_vertex,
                                                 void_grid_frag);
 
+  this->sp_shader_manager->add_shader_from_code("ao_bake", ao_bake_vertex, ao_bake_frag);
+
+  // core profile draws need a bound VAO, even attribute-less ones
+  glGenVertexArrays(1, &this->vao_fullscreen);
+
   // --- Meshes
 
   // keep the plane square, use hmap_wx for both directions
@@ -423,6 +475,14 @@ void RenderWidget::initializeGL()
   }
   this->pending_textures.clear();
 
+  // heightmap set before initializeGL: its float texture (pixel normals, AO)
+  if (!this->hmap_data.empty() && this->sp_texture_manager->get(keys::tex::hmap))
+  {
+    this->sp_texture_manager->get(keys::tex::hmap)->from_float_vector(this->hmap_data,
+                                                                      this->current_width);
+    this->ao_dirty = true;
+  }
+
   // --- ImGUI
 
   qtr::Logger::log()->trace("RenderWidget::initializeGL: setup ImGui context");
@@ -481,8 +541,13 @@ void RenderWidget::reset_mesh(const std::string &name)
 {
   this->makeCurrent();
   this->sp_mesh_manager->destroy(name);
-  if (name == keys::mesh::hmap && this->sp_texture_manager->get(keys::tex::hmap))
-    this->sp_texture_manager->get(keys::tex::hmap)->destroy();
+  if (name == keys::mesh::hmap)
+  {
+    this->hmap_data.clear();
+    this->ao_dirty = true;
+    if (this->sp_texture_manager->get(keys::tex::hmap))
+      this->sp_texture_manager->get(keys::tex::hmap)->destroy();
+  }
   this->need_update = true;
   this->doneCurrent();
 }
@@ -491,6 +556,8 @@ void RenderWidget::reset_meshes()
 {
   this->makeCurrent();
   this->sp_mesh_manager->destroy_all();
+  this->hmap_data.clear();
+  this->ao_dirty = true;
   if (this->sp_texture_manager->get(keys::tex::hmap))
     this->sp_texture_manager->get(keys::tex::hmap)->destroy();
   this->need_update = true;
@@ -656,20 +723,72 @@ void RenderWidget::set_heightmap_geometry(const std::vector<float> &data,
   const float aspect_ratio = static_cast<float>(width) / static_cast<float>(height);
   this->set_aspect_ratio(aspect_ratio);
 
-  generate_heightmap(*this->sp_mesh_manager->get_mesh(keys::mesh::hmap),
-                     data,
-                     width,
-                     height,
-                     0.f,
-                     this->hmap_h0,
-                     0.f,
-                     this->hmap_wx,
-                     this->hmap_h,
-                     this->hmap_wy,
-                     add_skirt,
-                     /* add_level */ 0.f,
-                     /* exclude_below */ -FLT_MAX,
-                     &this->hmap_hmin);
+  this->hmap_data = data;
+  this->current_width = width;
+  this->current_height = height;
+  this->current_add_skirt_state = add_skirt;
+
+  this->build_heightmap_mesh();
+
+  qtr::Logger::log()->trace("RenderWidget::set_heightmap_geometry: w x h = {} x {}",
+                            width,
+                            height);
+
+  // also generate the heightmap texture /!\ texture of float, scaled
+  // as the input, not scaled as what the OpenGL sees (there is an
+  // additional this->hmap_h scaling for OpenGL)
+  if (this->initial_gl_done && this->sp_texture_manager->get(keys::tex::hmap))
+    this->sp_texture_manager->get(keys::tex::hmap)->from_float_vector(data, width);
+  this->ao_dirty = true;
+  this->need_update = true;
+
+  if (this->initial_gl_done)
+    this->doneCurrent();
+}
+
+void RenderWidget::build_heightmap_mesh()
+{
+  const int width = this->current_width;
+  const int height = this->current_height;
+
+  if (width < 2 || height < 2 ||
+      this->hmap_data.size() != static_cast<size_t>(width) * height)
+    return;
+
+  // mesh resolution: the longest side is capped, the aspect ratio is kept
+  int mesh_width = width;
+  int mesh_height = height;
+
+  if (this->max_mesh_resolution > 0 &&
+      std::max(width, height) > this->max_mesh_resolution)
+  {
+    const float ratio = float(this->max_mesh_resolution) / float(std::max(width, height));
+    mesh_width = std::max(2, static_cast<int>(std::lround(width * ratio)));
+    mesh_height = std::max(2, static_cast<int>(std::lround(height * ratio)));
+  }
+
+  const bool resampled = mesh_width != width || mesh_height != height;
+
+  generate_heightmap(
+      *this->sp_mesh_manager->get_mesh(keys::mesh::hmap),
+      resampled ? resample_heightmap(this->hmap_data, width, height, mesh_width, mesh_height)
+                : this->hmap_data,
+      mesh_width,
+      mesh_height,
+      0.f,
+      this->hmap_h0,
+      0.f,
+      this->hmap_wx,
+      this->hmap_h,
+      this->hmap_wy,
+      this->current_add_skirt_state,
+      /* add_level */ 0.f,
+      /* exclude_below */ -FLT_MAX,
+      &this->hmap_hmin);
+
+  // resampling only interpolates, so take the true minimum from the input
+  if (resampled)
+    this->hmap_hmin = *std::min_element(this->hmap_data.begin(), this->hmap_data.end());
 
   // regenerate plane (keep the plane square, use hmap_wx for both
   // directions)
@@ -688,19 +807,96 @@ void RenderWidget::set_heightmap_geometry(const std::vector<float> &data,
                  40.f * this->hmap_wx,
                  40.f * this->hmap_wx);
 
-  this->current_width = width;
-  this->current_height = height;
-  this->current_add_skirt_state = add_skirt;
-
-  qtr::Logger::log()->trace("RenderWidget::set_heightmap_geometry: w x h = {} x {}",
+  qtr::Logger::log()->trace("RenderWidget::build_heightmap_mesh: {} x {} -> mesh {} x {}",
                             width,
-                            height);
+                            height,
+                            mesh_width,
+                            mesh_height);
+}
 
-  // also generate the heightmap texture /!\ texture of float, scaled
-  // as the input, not scaled as what the OpenGL sees (there is an
-  // additional this->hmap_h scaling for OpenGL)
-  if (this->initial_gl_done && this->sp_texture_manager->get(keys::tex::hmap))
-    this->sp_texture_manager->get(keys::tex::hmap)->from_float_vector(data, width);
+void RenderWidget::bake_ambient_occlusion()
+{
+  Texture *p_hmap = this->sp_texture_manager->get(keys::tex::hmap);
+  Texture *p_ao = this->sp_texture_manager->get(keys::tex::ao);
+
+  if (!p_hmap || !p_ao || !p_hmap->is_active())
+    return;
+
+  if (!this->ao_dirty && p_ao->is_active() &&
+      this->ao_baked_radius == this->ambiant_occlusion_radius)
+    return;
+
+  QOpenGLShaderProgram *p_shader = this->sp_shader_manager->get("ao_bake")->get();
+  if (!p_shader)
+    return;
+
+  // AO is low-frequency (its radius spans a few % of the terrain): 2048
+  // texels on the longest side are plenty and keep the bake short
+  const int   max_res = 2048;
+  const float ratio = std::min(1.f,
+                               float(max_res) /
+                                   float(std::max(p_hmap->get_width(), p_hmap->get_height())));
+  const int   w = std::max(1, static_cast<int>(std::lround(p_hmap->get_width() * ratio)));
+  const int   h = std::max(1, static_cast<int>(std::lround(p_hmap->get_height() * ratio)));
+
+  if (!p_ao->is_active() || p_ao->get_width() != w || p_ao->get_height() != h)
+    p_ao->generate_r16f_render_target(w, h);
+
+  if (!this->fbo_ao)
+    glGenFramebuffers(1, &this->fbo_ao);
+
+  glBindFramebuffer(GL_FRAMEBUFFER, this->fbo_ao);
+  glFramebufferTexture2D(GL_FRAMEBUFFER,
+                         GL_COLOR_ATTACHMENT0,
+                         GL_TEXTURE_2D,
+                         p_ao->get_id(),
+                         0);
+
+  if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+  {
+    qtr::Logger::log()->error("RenderWidget::bake_ambient_occlusion: incomplete framebuffer");
+    glBindFramebuffer(GL_FRAMEBUFFER, this->defaultFramebufferObject());
+    return;
+  }
+
+  // the lit pass restores its own state (setup_gl_state)
+  glViewport(0, 0, w, h);
+  glDisable(GL_BLEND);
+  glDisable(GL_DEPTH_TEST);
+  glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+
+  p_shader->bind();
+  p_hmap->bind_and_set(*p_shader, "texture_hmap", 0);
+  p_shader->setUniformValue("ambiant_occlusion_radius", this->ambiant_occlusion_radius);
+
+  glBindVertexArray(this->vao_fullscreen);
+  glDrawArrays(GL_TRIANGLES, 0, 3);
+  glBindVertexArray(0);
+
+  p_shader->release();
+  glBindFramebuffer(GL_FRAMEBUFFER, this->defaultFramebufferObject());
+
+  this->ao_dirty = false;
+  this->ao_baked_radius = this->ambiant_occlusion_radius;
+
+  qtr::Logger::log()->trace("RenderWidget::bake_ambient_occlusion: {} x {}", w, h);
+}
+
+void RenderWidget::set_max_mesh_resolution(int resolution)
+{
+  resolution = std::max(resolution, 0);
+  if (resolution == this->max_mesh_resolution)
+    return;
+
+  this->max_mesh_resolution = resolution;
+
+  if (this->hmap_data.empty())
+    return;
+
+  if (this->initial_gl_done)
+    this->makeCurrent();
+
+  this->build_heightmap_mesh();
   this->need_update = true;
 
   if (this->initial_gl_done)

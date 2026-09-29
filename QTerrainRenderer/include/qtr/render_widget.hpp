@@ -135,6 +135,15 @@ public:
   void set_shadow_map_resolution(int resolution);
   int  get_shadow_map_resolution() const { return this->shadow_map_resolution; }
 
+  /// Longest side, in vertices, of the heightmap mesh drawn in 3D, 1024 by
+  /// default (0 = no cap). Larger heightmaps are resampled for the mesh only:
+  /// the lit pass reads per-pixel normals from the full-resolution heightmap
+  /// texture, so shading keeps every detail while the triangle count stays
+  /// bounded. Takes effect at once. Also reachable as the int setting
+  /// "max_mesh_resolution".
+  void set_max_mesh_resolution(int resolution);
+  int  get_max_mesh_resolution() const { return this->max_mesh_resolution; }
+
   bool get_bypass_texture_albedo() const;
   void set_bypass_texture_albedo(bool new_state);
 
@@ -229,6 +238,8 @@ protected:
                         const glm::mat4 &view,
                         const glm::mat4 &projection);
   void render_shadow_map(const glm::mat4 &model, glm::mat4 &light_space_matrix);
+  void build_heightmap_mesh(); // from hmap_data, capped by max_mesh_resolution
+  void bake_ambient_occlusion(); // hmap texture -> ao texture, when stale
   void set_common_uniforms(QOpenGLShaderProgram &shader,
                            const glm::mat4      &model,
                            const glm::mat4      &projection,
@@ -311,6 +322,8 @@ private:
   int   current_width = 0;
   int   current_height = 0;
   bool  current_add_skirt_state = true;
+  int   max_mesh_resolution = 1024; // see set_max_mesh_resolution
+  std::vector<float> hmap_data;     // full-resolution input, to rebuild the mesh
 
   // --- Rendering parameters
 
@@ -386,6 +399,10 @@ private:
   std::unique_ptr<ShaderManager> sp_shader_manager;
   GLuint                         fbo;
   GLuint                         fbo_depth;
+  GLuint                         fbo_ao = 0;
+  GLuint                         vao_fullscreen = 0; // attribute-less draws
+  bool                           ao_dirty = true;    // hmap changed since the bake
+  float                          ao_baked_radius = -1.f;
   bool                           initial_gl_done = false;
   bool                           gl_init_failed = false;
 

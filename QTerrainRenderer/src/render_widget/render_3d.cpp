@@ -54,6 +54,10 @@ void RenderWidget::render_scene_render_3d()
   // depth map
   this->render_depth_map(model, this->camera.get_view_matrix(), projection);
 
+  // ambient occlusion: baked when the heightmap or the radius changed
+  if (this->add_ambiant_occlusion)
+    this->bake_ambient_occlusion();
+
   // --- main lit pass
 
   this->setup_gl_state();
@@ -115,8 +119,29 @@ void RenderWidget::render_scene_render_3d()
         p_shader->setUniformValue("normal_map_scaling", this->normal_map_scaling);
 
       p_shader->setUniformValue("add_ambiant_occlusion", this->add_ambiant_occlusion);
+
+      // mesh capped below the heightmap resolution: shade with per-pixel
+      // normals from the full-resolution heightmap texture instead
+      const bool pixel_normals =
+          this->max_mesh_resolution > 0 &&
+          std::max(this->current_width, this->current_height) >
+              this->max_mesh_resolution &&
+          this->sp_texture_manager->get(keys::tex::hmap)->is_active();
+
+      p_shader->setUniformValue("hmap_pixel_normals", pixel_normals);
+      if (pixel_normals)
+      {
+        p_shader->setUniformValue("hmap_extent",
+                                  QVector3D(this->hmap_wx, this->hmap_h, this->hmap_wy));
+        // inverse transpose of model = scale(cx, scale_h, cy), cx and cy = +/-1
+        p_shader->setUniformValue(
+            "hmap_normal_scale",
+            QVector3D(cx, 1.f / std::max(this->scale_h, 1e-6f), cy));
+      }
+
       hmap_drawable->draw(p_shader);
 
+      p_shader->setUniformValue("hmap_pixel_normals", false);
       p_shader->setUniformValue("normal_map_scaling", 0.f);
       p_shader->setUniformValue("use_texture_albedo", false);
     }

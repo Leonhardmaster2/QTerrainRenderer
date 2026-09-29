@@ -50,5 +50,7 @@ extern const std::string skybox_vertex;
 extern const std::string skybox_frag;
 extern const std::string void_grid_vertex;
 extern const std::string void_grid_frag;
+extern const std::string ao_bake_vertex;
+extern const std::string ao_bake_frag;
 
 } // namespace qtr

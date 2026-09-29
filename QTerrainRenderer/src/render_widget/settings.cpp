@@ -177,6 +177,8 @@ int RenderWidget::get_int_setting(const std::string &key) const
     return static_cast<int>(this->viewer2d_settings.cmap);
   if (key == "shadow_map_resolution")
     return this->shadow_map_resolution;
+  if (key == "max_mesh_resolution")
+    return this->max_mesh_resolution;
   return 0;
 }
 
@@ -185,6 +187,12 @@ void RenderWidget::set_int_setting(const std::string &key, int value)
   if (key == "shadow_map_resolution")
   {
     this->set_shadow_map_resolution(value); // rebuilds the map, then redraws
+    return;
+  }
+
+  if (key == "max_mesh_resolution")
+  {
+    this->set_max_mesh_resolution(value); // rebuilds the mesh, then redraws
     return;
   }
 
@@ -240,6 +248,7 @@ const std::vector<std::string> &RenderWidget::int_setting_keys()
                                                 "skybox_mode",
                                                 "2d.colormap",
                                                 "shadow_map_resolution",
+                                                "max_mesh_resolution",
                                                 "background_mode"};
   return keys;
 }

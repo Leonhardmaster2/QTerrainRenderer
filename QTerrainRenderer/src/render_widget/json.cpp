@@ -97,6 +97,11 @@ void RenderWidget::json_from(nlohmann::json const &json)
     json_safe_get(json, "shadow_map_resolution", res);
     this->set_shadow_map_resolution(res);
   }
+  {
+    int res = this->max_mesh_resolution;
+    json_safe_get(json, "max_mesh_resolution", res);
+    this->set_max_mesh_resolution(res);
+  }
 
   // Ambient occlusion
   json_safe_get(json, "add_ambiant_occlusion", add_ambiant_occlusion);
@@ -215,6 +220,7 @@ nlohmann::json RenderWidget::json_to() const
       {"bypass_shadow_map", bypass_shadow_map},
       {"shadow_strength", shadow_strength},
       {"shadow_map_resolution", shadow_map_resolution},
+      {"max_mesh_resolution", max_mesh_resolution},
 
       // Ambient occlusion
       {"add_ambiant_occlusion", add_ambiant_occlusion},
